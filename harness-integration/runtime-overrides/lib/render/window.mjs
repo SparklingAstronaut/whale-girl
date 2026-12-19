@@ -8,6 +8,7 @@
 // renderer 侧用 canvas 内容 bbox 计算实际不透明区，据此切换 ignoreMouseEvents（点击穿透）。
 
 import { app, BrowserWindow, ipcMain, screen } from 'electron'
+import { dragBounds, sizeMismatch, windowTargetSize } from './bounds.mjs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createClient } from '../client/http.mjs'
@@ -30,8 +31,8 @@ let companion = null
  */
 function createWindow() {
   win = new BrowserWindow({
-    width: DEFAULT_SIZE + 40,   // 稍大留呼吸边（视觉 shadow 余量）
-    height: DEFAULT_SIZE + 40,
+    width: WINDOW_W,
+    height: WINDOW_H,
     transparent: true,
     frame: false,
     alwaysOnTop: true,
@@ -126,19 +127,22 @@ function setupIpc(client) {
   // 渲染层拖拽移动窗口：告知屏幕 delta（让宠物可拖动换位）
   ipcMain.handle('wg:drag-window', (_e, { dx, dy }) => {
     if (!win || win.isDestroyed()) return false
+    const zoom = win.webContents.getZoomFactor() || 1
+    const target = windowTargetSize(zoom, { width: WINDOW_W, height: WINDOW_H })
     const [x, y] = win.getPosition()
     const [w, h] = win.getSize()
-    const zoom = win.webContents.getZoomFactor() || 1
-    const area = screen.getDisplayMatching({ x, y, width: w, height: h }).workArea
+    // Electron 在 Windows 高 DPI 下对 transparent + frameless 窗口反复 setPosition
+    // 会累积撑大外框；每次拖动先按目标尺寸校正，再用带显式宽高的 setBounds 移动。
+    if (sizeMismatch({ width: w, height: h }, target)) {
+      win.setBounds({ x, y, width: target.width, height: target.height })
+    }
+    const area = screen.getDisplayMatching({ x, y, width: target.width, height: target.height }).workArea
     // 水平：允许透明边距伸出屏幕，让宠物本体能贴边；垂直：整窗留在屏幕内，保证上方菜单和下方状态卡可见
-    const marginX = Math.max(0, Math.floor(w / 2 - (DEFAULT_SIZE / 2) * zoom))
-    const minX = area.x - marginX, maxX = area.x + area.width - w + marginX
-    const minY = area.y, maxY = area.y + area.height - h
+    const marginX = Math.max(0, Math.floor(target.width / 2 - (DEFAULT_SIZE / 2) * zoom))
     const wantX = x + Math.round(dx), wantY = y + Math.round(dy)
-    const nx = Math.min(maxX, Math.max(minX, wantX))
-    const ny = Math.min(maxY, Math.max(minY, wantY))
-    win.setPosition(nx, ny)
-    return nx !== wantX
+    const next = dragBounds({ x, y }, target, { dx, dy }, { workArea: area, marginX })
+    win.setBounds(next)
+    return next.x !== wantX
   })
 }
 
