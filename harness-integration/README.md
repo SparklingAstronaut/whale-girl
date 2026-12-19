@@ -35,5 +35,5 @@ Runtime files are installed under `%LOCALAPPDATA%/Programs/WhaleGirlDesktop`. Pr
 ## Validation
 
 ```sh
-node --test harness-integration/controller.test.mjs harness-integration/index.test.mjs
+node --test harness-integration/controller.test.mjs harness-integration/index.test.mjs tests/harness-window-bounds.test.mjs
 ```
