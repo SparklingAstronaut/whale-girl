@@ -1,15 +1,14 @@
-import { app, BrowserWindow, screen } from 'electron'
+import { app, ipcMain, screen } from 'electron'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runDesktop } from './lib/render/window.mjs'
 import { loadConfig } from './lib/src/config.mjs'
-import { dragBounds, sizeMismatch, windowTargetSize } from './lib/render/bounds.mjs'
+import { createField } from './lib/render/field.mjs'
+import { PET_BASE, PET_WINDOW, dragBounds, sizeMismatch, windowTargetSize } from './lib/render/bounds.mjs'
 
 const root = import.meta.dirname
 const prefsPath = join(root, 'integration.json')
 const positionPath = join(root, 'position.json')
-const PET_BASE = 110
-const PET_WINDOW = { width: 240, height: 260 }
 
 // 专属应用名和数据目录：默认的 %APPDATA%\Electron 太通用，别的 Electron 程序可能抢走单实例锁导致桌宠直接退出
 app.setName('WhaleGirlDesktop')
@@ -27,6 +26,13 @@ if (!app.requestSingleInstanceLock()) {
   let timer
   let saveTimer
   let quitting = false
+  let field = null
+  ipcMain.handle('wg:field', (event, open) => {
+    if (!window || window.isDestroyed() || event.sender !== window.webContents) return null
+    if (open === true) return field.open()
+    field.close()
+    return null
+  })
 
   const targetFor = (win) => windowTargetSize(win.webContents.getZoomFactor() || 1, PET_WINDOW)
 
@@ -45,6 +51,7 @@ if (!app.requestSingleInstanceLock()) {
   }
 
   const reset = () => {
+    field?.close()
     const area = screen.getPrimaryDisplay().workArea
     const target = targetFor(window)
     applyBounds(window, {
@@ -60,6 +67,7 @@ if (!app.requestSingleInstanceLock()) {
       if (!next.visible) { app.quit(); return }
       if (window && !window.isDestroyed()) {
         if (next.size !== settings.size) {
+          field?.close()
           const zoom = next.size / PET_BASE
           const [x, y] = window.getPosition()
           const [w, h] = window.getSize()
@@ -79,6 +87,10 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('browser-window-created', (_e, win) => {
     window = win
+    field = createField(win, screen, targetFor)
+    win.webContents.on('did-start-loading', field.close)
+    win.webContents.on('render-process-gone', field.close)
+    win.once('closed', field.close)
     win.webContents.on('did-finish-load', () => {
       refresh()
       try {
@@ -87,9 +99,10 @@ if (!app.requestSingleInstanceLock()) {
       } catch { reset() }
     })
     win.on('move', () => {
+      if (field.active) return
       clearTimeout(saveTimer)
       saveTimer = setTimeout(() => {
-        if (!win.isDestroyed()) {
+        if (!field.active && !win.isDestroyed()) {
           const [x, y] = win.getPosition()
           writeFileSync(positionPath, JSON.stringify({ x, y }))
         }
