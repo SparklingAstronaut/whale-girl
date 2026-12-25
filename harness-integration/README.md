@@ -10,6 +10,21 @@ Windows integration for [vlln/whale-girl](https://github.com/vlln/whale-girl). T
 - Four sizes, saved position and position reset; transparent areas never block clicks.
 - Saved visibility; the companion exits when its Harness host process exits.
 
+## Whale Girl interactions
+
+With the default single-character pack, click the pet to open the menu.
+
+- **更换** cycles through 正常营业, 面无表情, 翻白眼, 极度厌世 and 灵魂出窍. The desktop app remembers the choice locally across restarts.
+- **喂食** seats her with a drumstick in both hands. Hearts rise as she takes bites.
+- **玩耍** sends her running after the ball. She takes a short kick towards the side with more space, then returns to her starting point. Click her during the run to interrupt it.
+
+![Whale Girl eating a drumstick with floating hearts](preview/meal.gif)
+![Whale Girl running and kicking a ball into the net](preview/football.gif)
+
+Both actions keep the selected expression. Multi-character packs retain the character selector. If the new sheets cannot load, the original interactions remain available. Feed and play still go through the companion's existing interaction API.
+
+The new poses and expressions were generated from the bundled [Whale Girl artwork by ZipZipPipe](../README.md). The runtime loads the WebP files locally. The GIFs above are previews only.
+
 ## Robustness
 
 - Uses only official extension points (`settings.section`, `sidebar.footer.action`); no DOM injection into Harness menus.
@@ -35,5 +50,5 @@ Runtime files are installed under `%LOCALAPPDATA%/Programs/WhaleGirlDesktop`. Pr
 ## Validation
 
 ```sh
-node --test harness-integration/controller.test.mjs harness-integration/index.test.mjs tests/harness-window-bounds.test.mjs
+node --test harness-integration/controller.test.mjs harness-integration/index.test.mjs tests/harness-window-bounds.test.mjs tests/harness-pet-interactions.test.mjs
 ```
