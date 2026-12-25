@@ -1,10 +1,10 @@
 // 渲染层（renderer）：Canvas 帧播放器 + 网页版同款互动菜单/状态卡/回话气泡/爱心特效 + 动态点击穿透。
-// 数据全部来自主进程 IPC（whaleGirl.*），零网络、零 CORS 面。
+// 状态和标准动作来自主进程 IPC，互动图集随桌宠离线分发。
 // 帧播放对齐 whale-girl manifest（每状态一张横排 sheet：frames/fps/playback/motion）。
 // 交互对齐网页版 whale-girl：
 //   - 悬停宠物 → 下方显示状态卡（Lv / 任务数 / 最近回忆）；
 //   - 单击宠物 → 上方弹出互动菜单（喂食 / 玩耍 / 更换）；拖动 = 移动位置；
-//   - 回话气泡显示在宠物上方，喂食/玩耍时冒爱心。
+//   - 回话气泡显示在宠物上方，喂食时冒爱心。
 // 窗口比宠物大（浮层画在透明边距里），点击穿透按鼠标所在位置动态切换：只有宠物本体、
 // 打开的菜单、显示中的状态卡可点击，其余透明区域不挡桌面。
 
@@ -24,6 +24,18 @@
   const metaStats = statusCard.querySelector('.pet-stats')
   const metaNote = statusCard.querySelector('.pet-note')
   const DEBUG_SHOW = new URLSearchParams(location.search).get('debugShow') === '1'
+
+  // Leave the original character selector and sprites in place for multi-role packs.
+  let moods = null
+  let inCustomPose = false
+  const roleButton = menu.querySelector('[data-action="role"]')
+  function updateLabel() {
+    if (!moods?.available) return
+    const label = '当前为「' + moods.label + '」，点击换表情'
+    roleButton.title = label
+    roleButton.setAttribute('aria-label', label)
+    canvas.setAttribute('aria-label', '鲸鱼娘 · ' + moods.label)
+  }
 
   let manifest = null
   let characterId = 'whale-girl'
@@ -45,8 +57,11 @@
   const PET_BASE = 110
   function applySize() {
     const size = PET_BASE
-    canvas.width = size
-    canvas.height = size
+    const px = Math.round(size * Math.max(1, window.devicePixelRatio || 1))
+    if (canvas.width !== px || canvas.height !== px) {
+      canvas.width = px
+      canvas.height = px
+    }
     canvas.style.width = `${size}px`
     canvas.style.height = `${size}px`
   }
@@ -185,7 +200,10 @@
     }
     applySize()
     const cfg = stateCfg(name)
-    if (!cfg) { drawPlaceholder(); petBox = null; return }
+    if (!cfg) {
+      if (!inCustomPose) { drawPlaceholder(); petBox = null }
+      return
+    }
     await ensureSheet(cfg)
     drawFrame()
     reportHitarea()
@@ -203,6 +221,7 @@
   }
 
   function drawFrame() {
+    if (inCustomPose && !dragging) return
     const cfg = stateCfg(animState)
     if (!cfg) return drawPlaceholder()
     const entry = sheetCache.get(sheetKey(cfg.sheet))
@@ -220,6 +239,11 @@
 
   // ---- 当前帧不透明区域（用于点击穿透与悬停判定） ----
   function reportHitarea() {
+    if (inCustomPose && !dragging) {
+      petBox = { x: canvas.width * .055, y: canvas.height * .074, w: canvas.width * .89, h: canvas.height * .92 }
+      refreshPointer()
+      return
+    }
     const cfg = stateCfg(animState)
     const entry = sheetCache.get(sheetKey(cfg?.sheet))
     if (!entry) { petBox = null; refreshPointer(); return }
@@ -307,7 +331,7 @@
   // ---- 状态卡（悬停宠物显示，对齐网页版 .pet-status） ----
   let statusTimer = null
   function statusAllowed() {
-    return !dragging && !menu.classList.contains('open') && !bubble.classList.contains('show')
+    return !dragging && !moods?.active && !menu.classList.contains('open') && !bubble.classList.contains('show')
   }
   // 只在“想显示/想隐藏”变化时才重设计时器；否则鼠标一直在动会让计时器不停重置、卡片永远不消失。
   let statusWant = false
@@ -351,7 +375,11 @@
     const next = open ?? !menu.classList.contains('open')
     menu.classList.toggle('open', next)
     cancelMenuClose()
-    if (next) hideStatusNow()
+    if (next) {
+      clearTimeout(bubbleTimer)
+      bubble.classList.remove('show')
+      hideStatusNow()
+    }
     refreshPointer()
   }
   function scheduleMenuClose() {
@@ -367,9 +395,16 @@
     const action = button.dataset.action
     toggleMenu(false)
     if (action === 'feed' || action === 'play') {
-      spawnHearts()
+      hideStatusNow()
+      if (moods?.available) moods.play(action === 'feed' ? 'eat' : 'play', performance.now())
+      else spawnHearts()
       wg.interact(action)
     } else if (action === 'role') {
+      if (moods?.available) {
+        showBubble(moods.next(performance.now()), 1150)
+        updateLabel()
+        return
+      }
       const roles = listCharacters()
       if (roles.length < 2) return // 只有一个角色时与网页版一致：不切换
       const next = roles[(roles.indexOf(characterId) + 1) % roles.length]
@@ -405,13 +440,13 @@
   }
 
   // ---- 回话气泡（宠物上方，对齐网页版 .pet-bubble） ----
-  function showBubble(text) {
+  function showBubble(text, ms = 2500) {
     if (menu.classList.contains('open')) toggleMenu(false)
     hideStatusNow()
     bubble.textContent = text
     bubble.classList.add('show')
     clearTimeout(bubbleTimer)
-    bubbleTimer = setTimeout(() => { bubble.classList.remove('show'); refreshPointer() }, 2500)
+    bubbleTimer = setTimeout(() => { bubble.classList.remove('show'); refreshPointer() }, ms)
   }
 
   // ---- 主循环 ----
@@ -419,8 +454,29 @@
   let walkDir = 0
   let lastWalkStepAt = 0
   let walkInFlight = false
+  function drawInteraction(now) {
+    if (!dragging && moods?.tick(now, animState, flip)) {
+      if (!inCustomPose) {
+        inCustomPose = true
+        reportHitarea()
+      }
+      if (animState === 'idle' && !moods.active) {
+        if (!facingAt) facingAt = now + rand(10000, 25000)
+        if (now >= facingAt) { flip = -flip; facingAt = 0 }
+      } else facingAt = 0
+      return true
+    }
+    if (inCustomPose) {
+      inCustomPose = false
+      moods.hide()
+      drawFrame()
+      reportHitarea()
+    }
+    return false
+  }
   function loop(now) {
     try {
+      if (drawInteraction(now)) return
       const cfg = stateCfg(animState)
       if (cfg) {
         tickFrame(now)
@@ -439,8 +495,9 @@
       }
     } catch (err) {
       console.error('[renderer] loop error:', err)
+    } finally {
+      requestAnimationFrame(loop)
     }
-    requestAnimationFrame(loop) // 即使本帧出错也继续，避免整只宠物定格
   }
 
   // ---- 交互：点击（开菜单）/ 拖拽（移动） ----
@@ -449,6 +506,7 @@
   let lastEngineAnim = null
   canvas.addEventListener('pointerdown', (e) => {
     if (!inside({ x: e.clientX, y: e.clientY }, petRect(), 2)) return
+    if (moods?.running) moods.cancel()
     dragStart = { x: e.screenX, y: e.screenY, moved: false, px: e.screenX, py: e.screenY }
     canvas.setPointerCapture(e.pointerId)
     setInteractive(true)
@@ -462,6 +520,8 @@
       dragStart.px = e.screenX
       dragStart.py = e.screenY
       dragging = true
+      moods?.cancel()
+      inCustomPose = false
       toggleMenu(false)
       hideStatusNow()
       switchAnim({ name: 'drag', context: {} })
@@ -506,13 +566,25 @@
     renderStatus()
   })
   wg.onReply((reply) => {
-    if (reply) showBubble(reply)
+    if (reply && !menu.classList.contains('open')) showBubble(reply)
+  })
+
+  window.addEventListener('resize', () => {
+    // A size change or reset in Harness can close the pitch before the shot finishes.
+    if (moods?.running && window.innerWidth <= 241) moods.cancel()
+    const size = canvas.width
+    applySize()
+    if (size !== canvas.width) { drawFrame(); reportHitarea() }
   })
 
   // ---- 启动 ----
   ;(async () => {
     manifest = await wg.getManifest()
     if (manifest?.default) characterId = manifest.default
+    if (characterId === 'whale-girl' && listCharacters().length === 1 && window.WhaleMoods) {
+      moods = window.WhaleMoods.create(canvas, effects, wg)
+      moods.ready.then(updateLabel)
+    }
     applySize()
     await switchAnim({ name: 'idle', context: {} })
     requestAnimationFrame(loop)

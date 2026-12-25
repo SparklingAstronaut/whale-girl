@@ -4,6 +4,7 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('whaleGirl', {
+  field: (open) => ipcRenderer.invoke('wg:field', open === true),
   getManifest: () => ipcRenderer.invoke('wg:manifest'),
   getSheet: (characterId, sheet) => ipcRenderer.invoke('wg:sheet', { characterId, sheet }),
   interact: (action) => ipcRenderer.send('wg:interact', action),
